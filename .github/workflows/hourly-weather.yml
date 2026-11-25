@@ -1,0 +1,22 @@
+name: Hourly O'Fallon Weather
+
+on:
+  schedule:
+    - cron: "0 * * * *"   # every hour, on the hour (UTC)
+  workflow_dispatch:       # allows a manual "Run workflow" test
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Send weather notification
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          CITY_NAME: ${{ vars.CITY_NAME }}
+          LATITUDE: ${{ vars.LATITUDE }}
+          LONGITUDE: ${{ vars.LONGITUDE }}
+        run: python weather_bot.py
