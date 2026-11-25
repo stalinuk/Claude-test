@@ -12,9 +12,7 @@ Example notification:
 ## Setup (about 5 minutes)
 
 1. **On your iPhone**, install **ntfy** from the App Store. Open it, tap **+**, and subscribe to a topic with a hard-to-guess name such as `ofallon-wx-k39dq7`. Topics are public to anyone who knows the name, so make yours unique. Allow notifications when asked.
-2. **On GitHub**, go to this repo's **Settings → Secrets and variables → Actions → New repository secret**:
-   - Name: `NTFY_TOPIC`
-   - Value: the topic name from step 1
+2. The workflow is preset to the topic `Arul-OFallon-Claude-weather-test`, so subscribe to exactly that name in step 1. To use a different topic without editing code, add a repository secret named `NTFY_TOPIC` (**Settings → Secrets and variables → Actions**); it overrides the preset.
 3. Merge this branch into the default branch, because scheduled workflows only run from there.
 4. Test it: **Actions → Hourly O'Fallon Weather → Run workflow**. A notification should arrive within a few seconds.
 

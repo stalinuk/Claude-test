@@ -15,7 +15,7 @@ jobs:
           python-version: "3.12"
       - name: Send weather notification
         env:
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC || 'Arul-OFallon-Claude-weather-test' }}
           CITY_NAME: ${{ vars.CITY_NAME }}
           LATITUDE: ${{ vars.LATITUDE }}
           LONGITUDE: ${{ vars.LONGITUDE }}
