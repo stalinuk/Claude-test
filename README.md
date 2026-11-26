@@ -16,7 +16,7 @@ Example notification:
 3. Merge this branch into the default branch, because scheduled workflows only run from there.
 4. Test it: **Actions → Hourly O'Fallon Weather → Run workflow**. A notification should arrive within a few seconds.
 
-After that it runs every hour automatically. GitHub can delay scheduled runs by a few minutes when it's busy.
+After that it sends at the top of every hour automatically. GitHub's own scheduler often skips runs, so the workflow doesn't rely on it: one long-running job sends every hour and starts a fresh copy of itself before GitHub's 6-hour job limit. An hourly schedule acts as a watchdog that restarts the loop if it ever stops. Public repos get free Actions minutes, so this costs nothing.
 
 ## Optional: O'Fallon, Illinois or another city
 
@@ -29,5 +29,5 @@ The default is **O'Fallon, Missouri**. To change it, add these under **Settings 
 | `LONGITUDE` | `-89.9112`       |
 
 ## Notes
-- GitHub turns off scheduled workflows after 60 days with no repository activity. If notifications stop, re-enable the workflow on the Actions tab.
-- To pause the bot, use **Actions → Hourly O'Fallon Weather → ⋯ → Disable workflow**.
+- If notifications ever stop, open the Actions tab and click **Run workflow** to restart the loop.
+- To stop the bot, use **Actions → Hourly O'Fallon Weather → ⋯ → Disable workflow**, then cancel the run that's in progress.

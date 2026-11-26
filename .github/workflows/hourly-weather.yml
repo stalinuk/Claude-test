@@ -1,22 +1,75 @@
 name: Hourly O'Fallon Weather
 
+# GitHub's cron scheduler is best-effort and often skips runs, so this workflow
+# does not depend on it. One long-running "loop" job sends the weather at the
+# top of every hour, and shortly before the 6-hour job limit it starts a fresh
+# copy of itself. The hourly cron is only a watchdog: if no loop is running it
+# starts one, otherwise it exits immediately.
+
 on:
   schedule:
-    - cron: "0 * * * *"   # every hour, on the hour (UTC)
-  workflow_dispatch:       # allows a manual "Run workflow" test
+    - cron: "7 * * * *"   # watchdog
+  workflow_dispatch:
+    inputs:
+      chained:
+        description: "Internal: started by the previous loop (wait for next hour before first send)"
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  contents: read
 
 jobs:
   notify:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC || 'Arul-OFallon-Claude-weather-test' }}
+      CITY_NAME: ${{ vars.CITY_NAME }}
+      LATITUDE: ${{ vars.LATITUDE }}
+      LONGITUDE: ${{ vars.LONGITUDE }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Send weather notification
-        env:
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC || 'Arul-OFallon-Claude-weather-test' }}
-          CITY_NAME: ${{ vars.CITY_NAME }}
-          LATITUDE: ${{ vars.LATITUDE }}
-          LONGITUDE: ${{ vars.LONGITUDE }}
+
+      - name: Check whether a loop is already running
+        id: check
+        if: ${{ !inputs.chained }}
+        run: |
+          others=$( { gh run list --workflow hourly-weather.yml --status in_progress --json databaseId --jq '.[].databaseId';
+                      gh run list --workflow hourly-weather.yml --status queued      --json databaseId --jq '.[].databaseId'; } \
+                    | grep -vx "${{ github.run_id }}" | wc -l )
+          echo "Other active runs: $others"
+          echo "loop_running=$([ "$others" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Manual test while loop is running (send once)
+        if: ${{ steps.check.outputs.loop_running == 'true' && github.event_name == 'workflow_dispatch' }}
         run: python weather_bot.py
+
+      - name: Hourly loop
+        if: ${{ steps.check.outputs.loop_running != 'true' }}
+        run: |
+          start=$(date +%s)
+          budget=$((340 * 60))   # stay under the 360-minute job limit
+          sleep_to_next_hour() { now=$(date +%s); sleep $(( 3600 - now % 3600 )); }
+
+          if [ "${{ inputs.chained }}" = "true" ]; then
+            sleep_to_next_hour
+          fi
+
+          while true; do
+            python weather_bot.py || echo "Send failed; will retry next hour"
+            now=$(date +%s)
+            next_wait=$(( 3600 - now % 3600 ))
+            if [ $(( now - start + next_wait )) -ge $budget ]; then
+              echo "Handing off to a fresh run"
+              gh workflow run hourly-weather.yml --ref "${{ github.ref_name }}" -f chained=true
+              exit 0
+            fi
+            sleep "$next_wait"
+          done
