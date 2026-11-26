@@ -56,16 +56,18 @@ jobs:
         run: |
           start=$(date +%s)
           budget=$((340 * 60))   # stay under the 360-minute job limit
-          sleep_to_next_hour() { now=$(date +%s); sleep $(( 3600 - now % 3600 )); }
+          offset=90              # send ~90s after the hour, avoiding the top-of-hour rush on weather APIs
+          wait_secs() { now=$(date +%s); echo $(( (3600 - (now - offset) % 3600) % 3600 + 1 )); }
+          sleep_to_next_hour() { sleep "$(wait_secs)"; }
 
           if [ "${{ inputs.chained }}" = "true" ]; then
             sleep_to_next_hour
           fi
 
           while true; do
-            python weather_bot.py || echo "Send failed; will retry next hour"
+            python -u weather_bot.py || echo "Send failed; will retry next hour"
             now=$(date +%s)
-            next_wait=$(( 3600 - now % 3600 ))
+            next_wait=$(wait_secs)
             if [ $(( now - start + next_wait )) -ge $budget ]; then
               echo "Handing off to a fresh run"
               gh workflow run hourly-weather.yml --ref "${{ github.ref_name }}" -f chained=true

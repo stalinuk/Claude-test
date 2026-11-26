@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
 """Fetch current O'Fallon weather and push it to a phone via ntfy.sh.
 
-Uses only the Python standard library. Configuration (env vars):
-  NTFY_TOPIC   (required) your private ntfy topic name
+Uses only the Python standard library. Weather comes from Open-Meteo, with the
+US National Weather Service (api.weather.gov) as a fallback. Every network call
+is retried, so a brief outage doesn't cost an hourly notification.
+
+Configuration (env vars):
+  NTFY_TOPIC   (required) your ntfy topic name
   NTFY_SERVER  (optional) default https://ntfy.sh
   CITY_NAME    (optional) default "O'Fallon, MO"
   LATITUDE     (optional) default 38.8106   (O'Fallon, Missouri)
   LONGITUDE    (optional) default -90.6998
   TIMEZONE     (optional) default America/Chicago
+  DRY_RUN      (optional) if set, print the message instead of sending it
 """
 import base64
 import json
 import os
 import sys
+import time
 import urllib.parse
 import urllib.request
+
+USER_AGENT = "ofallon-weather-bot/1.0 (GitHub Actions)"
 
 WEATHER_CODES = {
     0: ("Clear sky", "☀️"), 1: ("Mainly clear", "🌤️"), 2: ("Partly cloudy", "⛅"),
@@ -30,7 +38,27 @@ WEATHER_CODES = {
 }
 
 
-def fetch_weather(lat, lon, tz):
+def with_retries(fn, what, attempts=4, delays=(10, 30, 60)):
+    """Call fn(); on failure wait and retry. Re-raises the last error."""
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:  # network errors, HTTP errors, bad JSON
+            print(f"{what}: attempt {i + 1}/{attempts} failed: {exc}", file=sys.stderr)
+            if i == attempts - 1:
+                raise
+            time.sleep(delays[min(i, len(delays) - 1)])
+
+
+def get_json(url, headers=None, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+# ---------- Source 1: Open-Meteo ----------
+
+def fetch_open_meteo(lat, lon, tz):
     params = {
         "latitude": lat,
         "longitude": lon,
@@ -43,38 +71,110 @@ def fetch_weather(lat, lon, tz):
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         "forecast_days": 1,
     }
-    url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params)
-    with urllib.request.urlopen(url, timeout=20) as resp:
-        return json.load(resp)
-
-
-def build_message(city, data):
+    data = get_json("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params))
     cur, day = data["current"], data["daily"]
     desc, emoji = WEATHER_CODES.get(cur["weather_code"], ("Unknown", "🌡️"))
-    title = f"{emoji} {city}: {round(cur['temperature_2m'])}°F, {desc}"
+    return {
+        "temp": cur["temperature_2m"], "feels": cur["apparent_temperature"],
+        "humidity": cur["relative_humidity_2m"], "desc": desc, "emoji": emoji,
+        "wind": cur["wind_speed_10m"], "gust": cur["wind_gusts_10m"],
+        "high": day["temperature_2m_max"][0], "low": day["temperature_2m_min"][0],
+        "precip": day["precipitation_probability_max"][0],
+    }
+
+
+# ---------- Source 2: National Weather Service ----------
+
+def c_to_f(c):
+    return None if c is None else c * 9 / 5 + 32
+
+
+def kmh_to_mph(k):
+    return None if k is None else k / 1.609344
+
+
+def nws_emoji(text):
+    t = (text or "").lower()
+    for words, emoji in (
+        (("thunder",), "⛈️"), (("snow", "flurr", "sleet", "ice"), "🌨️"),
+        (("rain", "shower", "drizzle"), "🌧️"), (("fog", "haze", "mist"), "🌫️"),
+        (("overcast", "cloudy"), "☁️"), (("partly", "mostly"), "⛅"),
+        (("clear", "sunny", "fair"), "☀️"),
+    ):
+        if any(w in t for w in words):
+            return emoji
+    return "🌡️"
+
+
+def fetch_nws(lat, lon, tz):
+    hdr = {"Accept": "application/geo+json"}
+    point = get_json(f"https://api.weather.gov/points/{float(lat):.4f},{float(lon):.4f}", hdr)["properties"]
+    station = get_json(point["observationStations"], hdr)["features"][0]["id"]
+    obs = get_json(f"{station}/observations/latest", hdr)["properties"]
+    periods = get_json(point["forecast"], hdr)["properties"]["periods"]
+
+    temp = c_to_f(obs["temperature"]["value"])
+    feels = c_to_f((obs.get("windChill") or {}).get("value")
+                   or (obs.get("heatIndex") or {}).get("value")
+                   or obs["temperature"]["value"])
+    day_temps = [p["temperature"] for p in periods[:2] if p.get("isDaytime")]
+    night_temps = [p["temperature"] for p in periods[:2] if not p.get("isDaytime")]
+    precip = [(p.get("probabilityOfPrecipitation") or {}).get("value") or 0 for p in periods[:2]]
+    desc = obs.get("textDescription") or periods[0].get("shortForecast") or "Unknown"
+    return {
+        "temp": temp, "feels": feels,
+        "humidity": round(obs["relativeHumidity"]["value"]) if obs["relativeHumidity"]["value"] is not None else None,
+        "desc": desc, "emoji": nws_emoji(desc),
+        "wind": kmh_to_mph(obs["windSpeed"]["value"]), "gust": kmh_to_mph(obs["windGust"]["value"]),
+        "high": day_temps[0] if day_temps else None,
+        "low": night_temps[0] if night_temps else None,
+        "precip": max(precip) if precip else None,
+    }
+
+
+# ---------- Message + delivery ----------
+
+def fmt(v, suffix=""):
+    return "–" if v is None else f"{round(v)}{suffix}"
+
+
+def build_message(city, w):
+    title = f"{w['emoji']} {city}: {fmt(w['temp'], '°F')}, {w['desc']}"
     body = (
-        f"Feels like {round(cur['apparent_temperature'])}°F · "
-        f"Humidity {cur['relative_humidity_2m']}%\n"
-        f"Wind {round(cur['wind_speed_10m'])} mph (gusts {round(cur['wind_gusts_10m'])})\n"
-        f"Today: H {round(day['temperature_2m_max'][0])}° / L {round(day['temperature_2m_min'][0])}° · "
-        f"Rain chance {day['precipitation_probability_max'][0]}%"
+        f"Feels like {fmt(w['feels'], '°F')} · Humidity {fmt(w['humidity'], '%')}\n"
+        f"Wind {fmt(w['wind'], ' mph')} (gusts {fmt(w['gust'])})\n"
+        f"Today: H {fmt(w['high'], '°')} / L {fmt(w['low'], '°')} · "
+        f"Rain chance {fmt(w['precip'], '%')}"
     )
     return title, body
 
 
-def send_ntfy(server, topic, title, body):
-    req = urllib.request.Request(
-        f"{server.rstrip('/')}/{urllib.parse.quote(topic)}",
-        data=body.encode("utf-8"),
-        method="POST",
-        headers={
-            # Header values must be latin-1; RFC 2047 encode so emoji survive.
-            "Title": "=?UTF-8?B?" + base64.b64encode(title.encode()).decode() + "?=",
-            "Tags": "weather",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return resp.status
+def send_ntfy(server, topic, title, body, tags="weather"):
+    def _send():
+        req = urllib.request.Request(
+            f"{server.rstrip('/')}/{urllib.parse.quote(topic)}",
+            data=body.encode("utf-8"),
+            method="POST",
+            headers={
+                "User-Agent": USER_AGENT,
+                # Header values must be latin-1; RFC 2047 encode so emoji survive.
+                "Title": "=?UTF-8?B?" + base64.b64encode(title.encode()).decode() + "?=",
+                "Tags": tags,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status
+    return with_retries(_send, "ntfy", attempts=5)
+
+
+def get_weather(lat, lon, tz):
+    sources = (("Open-Meteo", fetch_open_meteo), ("National Weather Service", fetch_nws))
+    for name, fn in sources:
+        try:
+            return with_retries(lambda: fn(lat, lon, tz), name, attempts=3)
+        except Exception as exc:
+            print(f"{name} unavailable: {exc}", file=sys.stderr)
+    return None
 
 
 def main():
@@ -87,13 +187,20 @@ def main():
     tz = os.environ.get("TIMEZONE") or "America/Chicago"
     server = os.environ.get("NTFY_SERVER") or "https://ntfy.sh"
 
-    title, body = build_message(city, fetch_weather(lat, lon, tz))
+    weather = get_weather(lat, lon, tz)
+    if weather:
+        title, body = build_message(city, weather)
+        tags = "weather"
+    else:
+        title = f"⚠️ {city}: weather unavailable"
+        body = "Both weather services failed to respond this hour. Will try again next hour."
+        tags = "warning"
+
     print(title)
     print(body)
     if os.environ.get("DRY_RUN"):
         return
-    status = send_ntfy(server, topic, title, body)
-    print(f"ntfy responded {status}")
+    print(f"ntfy responded {send_ntfy(server, topic, title, body, tags)}")
 
 
 if __name__ == "__main__":
