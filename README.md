@@ -18,6 +18,14 @@ Example notification:
 
 After that it sends at the top of every hour automatically. GitHub's own scheduler often skips runs, so the workflow doesn't rely on it: one long-running job sends every hour and starts a fresh copy of itself before GitHub's 6-hour job limit. An hourly schedule acts as a watchdog that restarts the loop if it ever stops. Public repos get free Actions minutes, so this costs nothing.
 
+## Pausing notifications
+
+Every notification has two buttons, **Pause 8 hours** and **Pause 24 hours**. To see them, long-press (or expand) the notification on your iPhone. Tapping one stops notifications for that long, and they then resume automatically. Tapping again replaces the current pause, so a later "Pause 8 hours" shortens a 24-hour pause.
+
+How it works: the button posts `pause:8` or `pause:24` to a second, silent ntfy topic, `<your topic>-control`. Don't subscribe to it. The bot checks it before each hourly send. While paused, the bot re-posts the pause end time there every hour, because ntfy.sh only keeps messages for about 12 hours.
+
+To end a pause early, send `pause:0` to the control topic, for example from the ntfy app's publish screen.
+
 ## Optional: O'Fallon, Illinois or another city
 
 The default is **O'Fallon, Missouri**. To change it, add these under **Settings → Secrets and variables → Actions → Variables**:

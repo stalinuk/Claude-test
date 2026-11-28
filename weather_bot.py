@@ -13,6 +13,12 @@ Configuration (env vars):
   LONGITUDE    (optional) default -90.6998
   TIMEZONE     (optional) default America/Chicago
   DRY_RUN      (optional) if set, print the message instead of sending it
+
+Pausing: each notification has "Pause 8h" and "Pause 24h" buttons. Tapping one
+POSTs "pause:<hours>" to the silent control topic "<NTFY_TOPIC>-control".
+Before sending, the bot reads that topic and skips sending while paused. Since
+ntfy.sh keeps messages only ~12 hours, the bot re-posts "until:<epoch>" there
+every hour while paused so a 24-hour pause is not forgotten.
 """
 import base64
 import json
@@ -149,22 +155,67 @@ def build_message(city, w):
     return title, body
 
 
-def send_ntfy(server, topic, title, body, tags="weather"):
+def topic_url(server, topic):
+    return f"{server.rstrip('/')}/{urllib.parse.quote(topic)}"
+
+
+def pause_actions(server, control_topic):
+    url = topic_url(server, control_topic)
+    return "; ".join(
+        f"http, {label}, {url}, method=POST, body=pause:{hours}, clear=true"
+        for label, hours in (("Pause 8 hours", 8), ("Pause 24 hours", 24))
+    )
+
+
+def post(url, body, headers=None, what="ntfy", attempts=5):
     def _send():
         req = urllib.request.Request(
-            f"{server.rstrip('/')}/{urllib.parse.quote(topic)}",
-            data=body.encode("utf-8"),
-            method="POST",
-            headers={
-                "User-Agent": USER_AGENT,
-                # Header values must be latin-1; RFC 2047 encode so emoji survive.
-                "Title": "=?UTF-8?B?" + base64.b64encode(title.encode()).decode() + "?=",
-                "Tags": tags,
-            },
+            url, data=body.encode("utf-8"), method="POST",
+            headers={"User-Agent": USER_AGENT, **(headers or {})},
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
             return resp.status
-    return with_retries(_send, "ntfy", attempts=5)
+    return with_retries(_send, what, attempts=attempts)
+
+
+def send_ntfy(server, topic, title, body, tags="weather", actions=None):
+    headers = {
+        # Header values must be latin-1; RFC 2047 encode so emoji survive.
+        "Title": "=?UTF-8?B?" + base64.b64encode(title.encode()).decode() + "?=",
+        "Tags": tags,
+    }
+    if actions:
+        headers["Actions"] = actions
+    return post(topic_url(server, topic), body, headers)
+
+
+# ---------- Pause handling ----------
+
+def pause_until_from(messages):
+    """Given ntfy messages from the control topic, return the epoch the pause
+    ends (0 if none). The most recent command wins, so a new tap replaces an
+    older pause."""
+    msgs = sorted((m for m in messages if m.get("event") == "message"), key=lambda m: m["time"])
+    for m in reversed(msgs):
+        text = (m.get("message") or "").strip().lower()
+        try:
+            if text.startswith("pause:"):
+                return m["time"] + int(float(text[6:]) * 3600)
+            if text.startswith("until:"):
+                return int(text[6:])
+        except ValueError:
+            continue
+    return 0
+
+
+def read_control(server, control_topic):
+    url = topic_url(server, control_topic) + "/json?poll=1&since=12h"
+
+    def _get():
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return [json.loads(line) for line in resp.read().decode().splitlines() if line.strip()]
+    return with_retries(_get, "ntfy control topic", attempts=3)
 
 
 def get_weather(lat, lon, tz):
@@ -187,6 +238,22 @@ def main():
     tz = os.environ.get("TIMEZONE") or "America/Chicago"
     server = os.environ.get("NTFY_SERVER") or "https://ntfy.sh"
 
+    control_topic = f"{topic}-control"
+
+    try:
+        until = pause_until_from(read_control(server, control_topic))
+    except Exception as exc:  # if we can't tell, err on the side of sending
+        print(f"Could not read pause state ({exc}); sending anyway", file=sys.stderr)
+        until = 0
+    now = int(time.time())
+    if until > now:
+        ends = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+        print(f"Paused until {ends}; skipping this hour")
+        if not os.environ.get("DRY_RUN"):
+            # Keep the pause alive past ntfy's ~12h message cache.
+            post(topic_url(server, control_topic), f"until:{until}", what="pause refresh", attempts=3)
+        return
+
     weather = get_weather(lat, lon, tz)
     if weather:
         title, body = build_message(city, weather)
@@ -200,7 +267,8 @@ def main():
     print(body)
     if os.environ.get("DRY_RUN"):
         return
-    print(f"ntfy responded {send_ntfy(server, topic, title, body, tags)}")
+    status = send_ntfy(server, topic, title, body, tags, pause_actions(server, control_topic))
+    print(f"ntfy responded {status}")
 
 
 if __name__ == "__main__":
