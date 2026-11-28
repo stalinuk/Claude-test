@@ -14,8 +14,9 @@ Configuration (env vars):
   TIMEZONE     (optional) default America/Chicago
   DRY_RUN      (optional) if set, print the message instead of sending it
 
-Pausing: each notification has "Pause 8h" and "Pause 24h" buttons. Tapping one
-POSTs "pause:<hours>" to the silent control topic "<NTFY_TOPIC>-control".
+Pausing: each notification has "Pause 8 hours", "Pause 24 hours" and "Resume"
+buttons. Tapping one POSTs "pause:<hours>" ("pause:0" for Resume) to the silent
+control topic "<NTFY_TOPIC>-control".
 Before sending, the bot reads that topic and skips sending while paused. Since
 ntfy.sh keeps messages only ~12 hours, the bot re-posts "until:<epoch>" there
 every hour while paused so a 24-hour pause is not forgotten.
@@ -162,8 +163,10 @@ def topic_url(server, topic):
 def pause_actions(server, control_topic):
     url = topic_url(server, control_topic)
     return "; ".join(
-        f"http, {label}, {url}, method=POST, body=pause:{hours}, clear=true"
-        for label, hours in (("Pause 8 hours", 8), ("Pause 24 hours", 24))
+        # clear=false keeps the notification around, so Resume can still be
+        # tapped on it during a pause (no new notifications arrive then).
+        f"http, {label}, {url}, method=POST, body=pause:{hours}, clear=false"
+        for label, hours in (("Pause 8 hours", 8), ("Pause 24 hours", 24), ("Resume", 0))
     )
 
 

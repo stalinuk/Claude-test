@@ -20,11 +20,11 @@ After that it sends at the top of every hour automatically. GitHub's own schedul
 
 ## Pausing notifications
 
-Every notification has two buttons, **Pause 8 hours** and **Pause 24 hours**. To see them, long-press (or expand) the notification on your iPhone. Tapping one stops notifications for that long, and they then resume automatically. Tapping again replaces the current pause, so a later "Pause 8 hours" shortens a 24-hour pause.
+Every notification has three buttons: **Pause 8 hours**, **Pause 24 hours** and **Resume**. To see them, long-press (or expand) the notification on your iPhone, or open it in the ntfy app. A pause stops notifications for that long, and they then resume automatically. Tapping another button replaces the current pause.
 
-How it works: the button posts `pause:8` or `pause:24` to a second, silent ntfy topic, `<your topic>-control`. Don't subscribe to it. The bot checks it before each hourly send. While paused, the bot re-posts the pause end time there every hour, because ntfy.sh only keeps messages for about 12 hours.
+To end a pause early, tap **Resume** on the last notification you received. Notifications stay in Notification Center and in the ntfy app after a tap, so it's still there. Like the pause buttons, Resume takes effect at the next hourly check.
 
-To end a pause early, send `pause:0` to the control topic, for example from the ntfy app's publish screen.
+How it works: the button posts `pause:8`, `pause:24` or `pause:0` (Resume) to a second, silent ntfy topic, `<your topic>-control`. Don't subscribe to it. The bot checks it before each hourly send. While paused, the bot re-posts the pause end time there every hour, because ntfy.sh only keeps messages for about 12 hours.
 
 ## Optional: O'Fallon, Illinois or another city
 
