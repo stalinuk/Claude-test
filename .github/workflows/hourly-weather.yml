@@ -60,11 +60,27 @@ jobs:
           wait_secs() { now=$(date +%s); echo $(( (3600 - (now - offset) % 3600) % 3600 + 1 )); }
           sleep_to_next_hour() { sleep "$(wait_secs)"; }
 
-          if [ "${{ inputs.chained }}" = "true" ]; then
+          # If two loops ever end up running (e.g. the watchdog fired during a
+          # hand-off), the newer one exits before sending, so each hour is sent
+          # only once. The oldest active run is the one that keeps going.
+          exit_if_duplicate() {
+            older=$(gh run list --workflow hourly-weather.yml --status in_progress --limit 50 \
+                      --json databaseId --jq "[.[].databaseId | select(. < ${{ github.run_id }})] | length" \
+                    || echo 0)
+            if [ "${older:-0}" -gt 0 ]; then
+              echo "An older loop is still running; this duplicate is exiting"
+              exit 0
+            fi
+          }
+
+          # A chained or watchdog-started loop waits for the regular send time
+          # instead of sending at an odd minute.
+          if [ "${{ inputs.chained }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then
             sleep_to_next_hour
           fi
 
           while true; do
+            exit_if_duplicate
             python -u weather_bot.py || echo "Send failed; will retry next hour"
             now=$(date +%s)
             next_wait=$(wait_secs)
